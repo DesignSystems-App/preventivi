@@ -757,7 +757,7 @@ details.suoicli[open] > summary{margin-bottom:8px}
             <div class="copiada" id="copiaDaBox">
               <label class="l" for="copiaDa">Oppure copia un prodotto da un altro sistema</label>
               <div class="btnrow" style="margin-top:4px">
-                <select id="copiaDa"><option value="">\u2014 scegli il prodotto \u2014</option></select>
+                <select id="copiaDa"><option value="">— scegli il prodotto —</option></select>
                 <button class="btn sec small" type="button" id="btnCopiaDa">Copia qui</button>
               </div>
               <p class="hint" style="margin:4px 0 0">Arriva con cartella colori, granulometrie, confezioni, consumi e descrizione; la scheda tecnica no.</p>
@@ -4648,7 +4648,7 @@ function disegnaGruppi(){
   $("hsub").textContent = g.nome + (g.varianti.length>1 ? " · "+varianteCorrente().nome : "")
     + (NOME_CLIENTE ? " · listino di "+NOME_CLIENTE : "");
   $("gestSistema").hidden = !S.gestione || !!cliListino;   // sistemi e varianti: solo sul generale
-  if(S.gestione && !cliListino) disegnaCopiaDa();
+  if(S.gestione && !(RIV && cliListino)) disegnaCopiaDa();   // SER 17/12: anche dal listino di un cliente (dopo un ricaricamento la tendina restava vuota)
   if(S.gestione){
     var v = varianteCorrente();
     if(document.activeElement !== $("nomeSis"))  $("nomeSis").value  = g.nome;
