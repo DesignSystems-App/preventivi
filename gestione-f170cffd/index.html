@@ -1198,8 +1198,9 @@ details.suoicli[open] > summary{margin-bottom:8px}
       <div class="grid3" style="margin-top:10px">
         <div><label class="l" for="genBase" id="genBaseL">Sconto base %</label><input id="genBase" type="text" inputmode="decimal" autocomplete="off" maxlength="7" value="20"></div>
         <div><label class="l" for="genScad">Scadenza (opzionale)</label><input id="genScad" type="date"></div>
+        <div id="genMostraW" hidden><label class="l" for="genMostra">Sconto che vede il cliente %</label><input id="genMostra" type="text" inputmode="decimal" autocomplete="off" maxlength="6" value="40"></div>
       </div>
-      <p class="hint" id="genRicaricoHint" hidden style="margin:6px 0 0;color:var(--fg)">Cliente di un rivenditore: i suoi prezzi partono sempre dal listino del rivenditore fatto da noi, già scontato. Metti il segno davanti al numero: <b>+20</b> aumenta quei prezzi del 20% (il margine del rivenditore), <b>−10</b> li sconta del 10% (anche scritto 10, senza segno). Vale in questa casella e in quelle per sistema e per prodotto qui sotto. Cambiando un ricarico i suoi prezzi si ricalcolano tutti; poi li puoi ritoccare uno per uno con «Prezzi suoi».</p>
+      <p class="hint" id="genRicaricoHint" hidden style="margin:6px 0 0;color:var(--fg)"><b>Sconto che vede il cliente</b> (di partenza 40): il cliente vede un listino ricaricato e sopra questo sconto; il prezzo che paga non cambia, resta il tuo prezzo più il ricarico che scrivi qui. Con 0 vede solo il prezzo finale, senza sconto.<br>Cliente di un rivenditore: i suoi prezzi partono sempre dal listino del rivenditore fatto da noi, già scontato. Metti il segno davanti al numero: <b>+20</b> aumenta quei prezzi del 20% (il margine del rivenditore), <b>−10</b> li sconta del 10% (anche scritto 10, senza segno). Vale in questa casella e in quelle per sistema e per prodotto qui sotto. Cambiando un ricarico i suoi prezzi si ricalcolano tutti; poi li puoi ritoccare uno per uno con «Prezzi suoi».</p>
       <p style="font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);margin:16px 0 8px">Sconti diversi per gruppo — lascia vuoto per usare quello base</p>
       <p class="note" style="margin:0 0 10px">I sistemi che aggiungi tu non compaiono qui: prendono lo sconto base. L'elenco resta questo perché i codici già consegnati devono continuare a valere.</p>
       <div class="scontigrid" id="genSconti"></div>
@@ -3261,11 +3262,94 @@ function listinoNettoRiv(riv){
 /* tutti i prezzi del cliente del rivenditore: netto del rivenditore + ricarico */
 function vociClienteRiv(riv, cli){
   var l = listinoNettoRiv(riv); if(!l) return null;
-  if(firmaRicarichi(cli)) l.gruppi.forEach(function(g){ (g.varianti||[]).forEach(function(v){ (v.voci||[]).forEach(function(c){
-    var r = ricaricoDi(cli, g.id, c.nome, c.uid);
-    if(r > 0) moltiplicaPrezzi(c, 1 + r / 100);
+  var mo = mostraDi(cli), conRic = !!firmaRicarichi(cli);
+  if(conRic || mo > 0) l.gruppi.forEach(function(g){ (g.varianti||[]).forEach(function(v){ (v.voci||[]).forEach(function(c){
+    var r = conRic ? ricaricoDi(cli, g.id, c.nome, c.uid) : 0, f = r > 0 ? 1 + r / 100 : 1;
+    /* SER 17/12: dove il cliente non ha uno sconto suo, il listino sale di quanto serve perche', tolto lo sconto mostrato, torni netto + ricarico */
+    if(mo > 0 && !(Number(scontoDi({base:cli.base, ecc:cli.ecc || [], eccP:cli.eccP || []}, g.id, c.nome, c.uid)) > 0)) f = f / (1 - mo / 100);
+    if(f !== 1) moltiplicaPrezzi(c, f);
   }); }); });
   return prezziCompleti(l);
+}
+/* SER 17/12/2026: il cliente di un rivenditore vede un listino ricaricato e, sopra, uno sconto (di partenza 40%, lo
+   sceglie il rivenditore cliente per cliente). Il prezzo che paga resta quello di sempre: netto del rivenditore + il
+   ricarico. Dove il cliente ha gia' uno sconto suo (scritto col meno) non cambia niente; dove non ce l'ha (ricarico,
+   oppure 0) il listino viene diviso per (1 - sconto mostrato) e nel suo codice, in quel punto, va lo sconto mostrato. */
+var MOSTRA_RIV = 40;
+function mostraValida(v){ v = Number(v); return (isFinite(v) && v >= 0 && v <= 90) ? Math.round(v * 100) / 100 : null; }
+function mostraDi(cli){
+  if(!cli) return MOSTRA_RIV;
+  var m = (typeof cli.mostra === "number") ? mostraValida(cli.mostra) : null;
+  if(m !== null) return m;
+  /* l'area rivenditore passa dal servizio, che fino alla 21.4 non tiene questo campo: si rilegge dal codice */
+  if(cli.code && !(Number(cli.base) > 0)){ var r = leggiCodice(cli.code); if(r.ok && r.base > 0 && r.base <= 90) return r.base; }
+  return MOSTRA_RIV;
+}
+function scontiMostrati(cli, m){
+  var z = function(v){ return Number(v) > 0 ? Number(v) : m; };
+  return {base:z(cli.base), ecc:(cli.ecc || []).map(function(x){ return {idx:x.idx, val:z(x.val)}; }), eccP:(cli.eccP || []).map(function(x){ return {idx:x.idx, val:z(x.val)}; })};
+}
+function codiceCliRiv(cli, m){ var q = scontiMostrati(cli, m); return creaCodice(q.base, q.ecc, cli.scad || null, q.eccP); }
+/* cambia quando cambia lo sconto mostrato o i punti in cui si applica: allora i prezzi si ricalcolano */
+function firmaVista(cli, m){
+  var p = function(l){ return (l || []).map(function(x){ return x.idx + (Number(x.val) > 0 ? "s" : "z"); }).sort().join(","); };
+  return m + "|" + (Number(cli.base) > 0 ? "s" : "z") + "|" + p(cli.ecc) + "|" + p(cli.eccP);
+}
+function moltiplicaVoceSua(o, f){
+  var su = function(v){ var n = prezzoPulito(v); return (n === null || isNaN(n)) ? v : Math.round(n * f * 100) / 100; };
+  if(!o || typeof o !== "object") return;
+  if("prezzoConf" in o) o.prezzoConf = su(o.prezzoConf);
+  ["confs", "colori", "finiture", "catalogo"].forEach(function(k){ var mp = o[k]; if(mp && typeof mp === "object" && !Array.isArray(mp)) Object.keys(mp).forEach(function(j){ if(typeof mp[j] !== "object") mp[j] = su(mp[j]); }); });
+}
+/* una volta sola, dal dispositivo del titolare: i clienti dei rivenditori gia' registrati passano tutti allo sconto
+   mostrato del 40%. I prezzi che hanno oggi NON si ricalcolano dal listino: si dividono per 0,60 cosi' come sono
+   (restano gli aumenti e i ritocchi fatti a mano) e il prezzo finale resta identico. Prima si tiene da parte l'elenco
+   clienti com'era, su questo computer (chiave che non va nella memoria condivisa). */
+function migraScontoMostrato(){
+  if(CLIENTE || RIV || load("pavpro.migra.mostra1217.v1", null)) return null;
+  if(!SYNC.attiva || !SYNC.pronto || SYNC.ruolo !== "titolare" || SYNC.incompleta || SYNC.errore) return null;
+  var suoi = clienti.filter(function(c){ return c && c.rivDi && !c.riv; });
+  var out = {fatti:[], gia:[], saltati:[], senzaCopia:false};
+  if(suoi.length){
+    try{ localStorage.setItem("dsbak.clienti.primamostra.v1", JSON.stringify({quando:new Date().toISOString(), clienti:clienti})); }
+    catch(e){ out.senzaCopia = true; return out; }
+  }
+  var gen = listinoGenerale(), m = MOSTRA_RIV, f = 1 / (1 - m / 100), ora = new Date().toISOString();
+  suoi.forEach(function(c){
+    var nome = c.nome || "(senza nome)";
+    if(typeof c.mostra === "number"){ out.gia.push(nome); return; }
+    var q = {base:Number(c.base) || 0, ecc:c.ecc || [], eccP:c.eccP || [], scad:c.scad || null};
+    var vecchio = creaCodice(q.base, q.ecc, q.scad, q.eccP), nuovo = codiceCliRiv(q, m);
+    if(nuovo === vecchio){ c.mostra = m; out.gia.push(nome); return; }                 // ha uno sconto suo dappertutto: per lui non cambia niente
+    if(pulisci(c.code || "") === pulisci(nuovo)){ c.mostra = m; out.gia.push(nome); return; }
+    if(pulisci(c.code || "") !== pulisci(vecchio)){ out.saltati.push(nome + " (codice diverso dai suoi sconti)"); return; }
+    var rv = rivDelCliente(c);
+    if(!haListinoSuo(c)){
+      var vn = rv ? vociClienteRiv(rv, Object.assign({}, c, {mostra:m})) : null;
+      if(!vn){ out.saltati.push(nome + " (manca il listino del rivenditore)"); return; }
+      c.voci = vn; c.fisso = true;
+    } else {
+      /* se i prezzi sono gia' quelli ricaricati (salvati da un'area rivenditore gia' aggiornata) non si toccano due volte */
+      var gonfi = false;
+      try{
+        var v0 = rv ? vociClienteRiv(rv, Object.assign({}, c, {mostra:0})) : null, rap = [];
+        if(v0) Object.keys(v0).forEach(function(u){ var a = prezzoPulito(c.voci[u] && c.voci[u].prezzoConf), b = prezzoPulito(v0[u].prezzoConf); if(a > 0 && b > 0) rap.push(a / b); });
+        rap.sort(function(a, b){ return a - b; });
+        if(rap.length >= 5 && rap[Math.floor(rap.length / 2)] > 1 + (f - 1) * 0.6) gonfi = true;
+      }catch(e){ gonfi = false; }
+      if(!gonfi){
+        var visti = {};
+        (gen.gruppi || []).forEach(function(g){ (g.varianti || []).forEach(function(v){ (v.voci || []).forEach(function(p){
+          if(visti[p.uid]) return; visti[p.uid] = 1;
+          if(!(Number(scontoDi(q, g.id, p.nome, p.uid)) > 0)) moltiplicaVoceSua(c.voci[p.uid], f);
+        }); }); });
+      }
+    }
+    c.code = nuovo; c.mostra = m; c.aggiornato = ora; out.fatti.push(nome);
+  });
+  if(out.fatti.length || out.gia.length){ if(!salvaClienti()){ out.saltati.push("salvataggio non riuscito"); return out; } }
+  save("pavpro.migra.mostra1217.v1", {quando:ora, fatti:out.fatti, saltati:out.saltati});
+  return out;
 }
 /* prima di salvare il listino generale: ogni prezzo che cambia nel generale e che un cliente con listino suo
    non ha ancora fra i suoi, gli resta com'era (il vecchio prezzo diventa suo). Ritorna quanti clienti ha protetto. */
@@ -8921,6 +9005,11 @@ function leggiModulo(){
   if(b0.ric && !conRiv) return {err:soloRiv};
   if(b0.ric ? b0.val > 500 : b0.val > 99) return {err:b0.ric ? "Il ricarico deve stare fra +1 e +500." : "Lo sconto base deve stare fra 0 e 99."};
   var base = b0.ric ? 0 : b0.val, ricarico = b0.ric ? b0.val : 0;
+  var mostra = MOSTRA_RIV;
+  if(conRiv){
+    var tm = String($("genMostra").value || "").trim().replace(/%$/, "").replace(",", ".").trim();
+    if(tm !== ""){ mostra = /^[0-9.]+$/.test(tm) ? mostraValida(tm) : null; if(mostra === null) return {err:"Lo sconto che vede il cliente deve stare fra 0 e 90."}; }
+  }
   var ecc = [], ricEcc = [];
   for(var i=0;i<LISTINO_BASE.gruppi.length;i++){
     var el = $("gs"+i); if(!el || el.value.trim()==="") continue;
@@ -8945,13 +9034,14 @@ function leggiModulo(){
   var destWa = righeNonVuote($("genDestWa").value), destMail = righeNonVuote($("genDestMail").value);
   for(var w = 0; w < destWa.length; w++) if(!numeroWaCliente(destWa[w])) return {err:"Numero WhatsApp per gli ordini non valido: " + destWa[w]};
   for(var e2 = 0; e2 < destMail.length; e2++) if(!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(destMail[e2])) return {err:"Email per gli ordini non valida: " + destMail[e2]};
-  return {nome:$("genNome").value.trim(), ditta:$("genDitta").value.trim(), ricarico:ricarico, ricEcc:ricEcc, ricEccP:ricEccP, note:$("genNote").value.trim(), base:base, ecc:ecc, eccP:eccP, scad:scad,
+  return {nome:$("genNome").value.trim(), ditta:$("genDitta").value.trim(), ricarico:ricarico, ricEcc:ricEcc, ricEccP:ricEccP, mostra:mostra, note:$("genNote").value.trim(), base:base, ecc:ecc, eccP:eccP, scad:scad,
           tel:$("genTel").value.trim(), mail:$("genMail").value.trim(),
           riv:$("genRiv").checked, rivDi:(!$("genRiv").checked && $("genRivDi").value) || null, dest:(destWa.length || destMail.length) ? {wa:destWa, mail:destMail} : null};
 }
 function mostraRicarico(){
   var si = !!(RIV || $("genRivDi").value) && !$("genRiv").checked;
   $("genRicaricoHint").hidden = !si;
+  if($("genMostraW")) $("genMostraW").hidden = !si;
   $("genBaseL").textContent = si ? "Sconto o ricarico % \u2014 con il segno: \u221210 oppure +20" : "Sconto base %";
   /* sul telefono: con il ricarico serve la tastiera che ha il + */
   var modo = si ? "tel" : "decimal";
@@ -8994,6 +9084,7 @@ function scriviModulo(c){
   var vir = function(v){ return String(v).replace(".", ","); };
   var conSegno = !!(c && !c.riv && (RIV || c.rivDi)), meno = function(v){ return (conSegno && Number(v) > 0) ? "-" + vir(v) : vir(v); };
   $("genBase").value = c ? (Number(c.ricarico) > 0 ? "+" + vir(c.ricarico) : meno(c.base)) : (RIV ? 0 : 20);     /* SER 10/11 sera: i clienti del rivenditore partono dal suo listino, senza sconto in piu' */
+  if($("genMostra")) $("genMostra").value = vir(c && conSegno ? mostraDi(c) : MOSTRA_RIV);
   mostraRicarico();
   $("genScad").value = c && c.scad ? c.scad : "";
   for(var i=0;i<LISTINO_BASE.gruppi.length;i++){
@@ -9153,13 +9244,14 @@ $("btnGenera").addEventListener("click", function(){
   if(d.err){ m.className="msg err"; m.textContent=d.err; return; }
   if(!d.nome){ m.className="msg err"; m.textContent="Dai un nome al cliente: serve a ritrovarlo fra mille."; $("genNome").focus(); return; }
   if(!d.ditta){ m.className="msg err"; m.textContent="Scrivi la ragione sociale del cliente: \u00e8 obbligatoria."; $("genDitta").focus(); return; }
-  var code = creaCodice(d.base, d.ecc, d.scad, d.eccP);
+  var conRivD = !d.riv && !!(RIV || d.rivDi);
+  var code = conRivD ? codiceCliRiv(d, d.mostra) : creaCodice(d.base, d.ecc, d.scad, d.eccP);
   var ora = new Date().toISOString();
   var idSalvato = cliInModifica, copiatoDaAltri = false;
   var primaRiv = {tel:"", mail:"", riv:false};
   if(cliInModifica){
     var c = clienti.find(function(x){ return x.id === cliInModifica; });
-    if(c) primaRiv = {tel:c.tel || "", mail:c.mail || "", riv:!!c.riv, rivDi:c.rivDi || "", ricarico:c.ricarico, firma:firmaRicarichi(c)};
+    if(c) primaRiv = {tel:c.tel || "", mail:c.mail || "", riv:!!c.riv, rivDi:c.rivDi || "", ricarico:c.ricarico, firma:firmaRicarichi(c), vista:firmaVista(c, mostraDi(c)), coerente:pulisci(c.code || "") === pulisci(codiceCliRiv(c, mostraDi(c)))};
     if(c){ c.nome=d.nome; c.ditta=d.ditta; c.note=d.note; c.tel=d.tel; c.mail=d.mail; c.base=d.base; c.ecc=d.ecc; c.eccP=d.eccP; c.scad=d.scad; c.code=code; c.aggiornato=ora; c.riv=!!d.riv; if(d.dest) c.dest=d.dest; else delete c.dest; if(d.rivDi && d.rivDi !== c.id) c.rivDi=d.rivDi; else delete c.rivDi; }
   } else {
     idSalvato = "c"+uidNuovo();
@@ -9181,15 +9273,16 @@ $("btnGenera").addEventListener("click", function(){
      Si ricalcolano quando e' nuovo, quando non ha ancora prezzi suoi, quando cambia il ricarico o il rivenditore. */
   var rivC = (rvSalv && !rvSalv.riv) ? rivDelCliente(rvSalv) : null, ricalcolati = false;
   if(rivC){
-    var cambiaRic = (primaRiv.firma || "") !== firmaRicarichi(d);
-    rvSalv.ricarico = d.ricarico;
+    var cambiaRic = (primaRiv.firma || "") !== firmaRicarichi(d) || (cliInModifica && (primaRiv.vista !== firmaVista(d, d.mostra) || !primaRiv.coerente))
+      || (!cliInModifica && !!sorg && (firmaVista(sorg, mostraDi(sorg)) !== firmaVista(d, d.mostra) || pulisci(sorg.code || "") !== pulisci(codiceCliRiv(sorg, mostraDi(sorg)))));
+    rvSalv.ricarico = d.ricarico; rvSalv.mostra = d.mostra;
     if(d.ricEcc.length) rvSalv.ricEcc = d.ricEcc; else delete rvSalv.ricEcc;
     if(d.ricEccP.length) rvSalv.ricEccP = d.ricEccP; else delete rvSalv.ricEccP;
     if(!haListinoSuo(rvSalv) || cambiaRic || copiatoDaAltri || (!RIV && primaRiv.rivDi && primaRiv.rivDi !== rvSalv.rivDi)){
       var vRc = vociClienteRiv(rivC, rvSalv);
       if(vRc){ rvSalv.voci = vRc; rvSalv.fisso = true; ricalcolati = true; }
     }
-  } else if(rvSalv){ delete rvSalv.ricarico; delete rvSalv.ricEcc; delete rvSalv.ricEccP; }
+  } else if(rvSalv){ delete rvSalv.ricarico; delete rvSalv.ricEcc; delete rvSalv.ricEccP; delete rvSalv.mostra; if(conRivD){ code = creaCodice(d.base, d.ecc, d.scad, d.eccP); rvSalv.code = code; } }
   var senzaListinoRiv = !!(rivC && !haListinoSuo(rvSalv));
   if(!salvaClienti()) return;
   /* l'ordine mostra subito i numeri appena scritti. Si cerca per scheda e non
@@ -9211,7 +9304,7 @@ $("btnGenera").addEventListener("click", function(){
     + (d.scad ? ", scade il "+new Date(d.scad).toLocaleDateString("it-IT") : ", senza scadenza")
     + ". L\u2019ordine adesso usa i suoi sconti."
     + (senzaListinoRiv ? " \u26a0 Il listino del rivenditore non \u00e8 arrivato dal servizio (va aggiornato alla versione 21): i prezzi suoi non sono stati calcolati." : "")
-    + (ricalcolati ? " Prezzi suoi calcolati dal listino di " + (rivC.nome || "il rivenditore") + (firmaRicarichi(d) ? " con " + (d.ricEcc.length || d.ricEccP.length ? "i ricarichi indicati" : "il ricarico del " + N(d.ricarico) + "%") : " (senza ricarico)") + "." : "")
+    + (ricalcolati ? " Prezzi suoi calcolati dal listino di " + (rivC.nome || "il rivenditore") + (firmaRicarichi(d) ? " con " + (d.ricEcc.length || d.ricEccP.length ? "i ricarichi indicati" : "il ricarico del " + N(d.ricarico) + "%") : " (senza ricarico)") + "." + (d.mostra > 0 ? " Il cliente vede il listino ricaricato con lo sconto del " + N(d.mostra) + "%: il prezzo che paga \u00e8 lo stesso." : "") : "")
     + (cliInModifica ? " Il codice \u00e8 cambiato: mandaglielo di nuovo (o rigenera la sua app)." : "")
     + (code.length > 64 ? " \u00c8 lungo da battere a mano: meglio copiarlo." : "")
     + (coll.dentro ? " " + coll.dentro + (coll.dentro === 1 ? " cliente collegato" : " clienti collegati") + " a " + d.nome + ": " + (coll.dentro === 1 ? "i suoi" : "i loro") + " ordini gli arrivano in copia." : "")
@@ -12607,6 +12700,17 @@ if(!CLIENTE){
     if(tz || tz4 || tz5 || tz6 || tz7 || ds || ros){ propagaDescrizioni(listino); salvaListino(); }   // i prodotti nuovi prendono subito la descrizione degli omonimi
     var mPos = null; try{ mPos = migraListinoPosatori(); }catch(e){ mPos = null; }
     try{ riparaColoriBloccati(); }catch(e){}
+    var mMo = null; try{ mMo = migraScontoMostrato(); }catch(e){ mMo = null; }
+    if(mMo && (mMo.fatti.length || mMo.saltati.length || mMo.senzaCopia)){
+      var dM = document.createElement("div"); dM.className = "card novita";
+      dM.innerHTML = '<h3>Clienti dei rivenditori: listino ricaricato con lo sconto del ' + MOSTRA_RIV + '%</h3>'
+        + '<p class="corpo">' + (mMo.senzaCopia ? 'Non sono riuscito a tenere da parte l\u2019elenco clienti com\u2019era (memoria del browser piena): <b>non ho cambiato niente</b>. '
+          : (mMo.fatti.length ? 'Passati al nuovo sistema, con lo stesso prezzo finale di prima: <b>' + esc(mMo.fatti.join(", ")) + '</b>. ' : '')
+          + (mMo.saltati.length ? 'Lasciati com\u2019erano, da controllare a mano: <b>' + esc(mMo.saltati.join(", ")) + '</b>. ' : '')
+          + 'I loro collegamenti si aggiornano da soli.') + '</p>'
+        + '<div class="btnrow"><button class="btn sec small" type="button" onclick="this.closest(\'.card\').remove()">Ho capito</button></div>';
+      $("vPrev").insertBefore(dM, $("vPrev").firstChild);
+    }
     if(mPos){
       var dP = document.createElement("div"); dP.className = "card novita";
       dP.innerHTML = '<h3>Listino generale uguale a quello dei POSATORI</h3>'
